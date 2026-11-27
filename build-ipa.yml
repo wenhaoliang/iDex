@@ -1,0 +1,71 @@
+name: Build unsigned iDex IPA
+
+# 用途：在 GitHub 免费提供的 macOS 27 + Xcode 27.1 运行器上，把 iDex 编成未签名 .ipa，
+# 供 Windows 端用 Sideloadly 搭配免费 Apple ID 侧载到 iPhone Duo。
+on:
+  workflow_dispatch:
+    inputs:
+      xcode_path:
+        description: 'Xcode 路径（默认 27.1，若镜像升级可改成 /Applications/Xcode_27.2.app）'
+        required: false
+        default: '/Applications/Xcode_27.1.app'
+
+jobs:
+  build:
+    # 官方镜像标签：macOS 27 + Xcode 27.1（默认）+ iOS 27.1 SDK + iPhone Duo 模拟器，arm64
+    runs-on: xcode-27
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Select Xcode and verify iOS SDK >= 27.1
+        run: |
+          set -euo pipefail
+          if [ -d "${{ github.event.inputs.xcode_path }}" ]; then
+            sudo xcode-select -s "${{ github.event.inputs.xcode_path }}"
+          fi
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK in use: $SDK"
+          awk -v v="$SDK" 'BEGIN{split(v,a,"."); if (a[1]<27 || (a[1]==27 && a[2]<1)) {print "ERROR: iDex 需要 iOS 27.1+ SDK（Duo 铰链 API），当前仅有 " v; exit 1}}'
+
+      - name: List project targets
+        run: xcodebuild -list -project iDex.xcodeproj
+
+      - name: Build unsigned device binary
+        run: |
+          set -euo pipefail
+          rm -rf build
+          xcodebuild build \
+            -project iDex.xcodeproj \
+            -target iDex \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            CONFIGURATION_BUILD_DIR="$PWD/build/out" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=$(/bin/ls -d build/out/*.app | head -n 1)
+          echo "Built bundle: $APP"
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/iDex.app
+          cd build
+          zip -qry iDex-unsigned.ipa Payload
+          unzip -l iDex-unsigned.ipa | tail -n 6
+          ls -lh iDex-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iDex-unsigned-ipa
+          path: build/iDex-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
